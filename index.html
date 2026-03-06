@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MPS P-report System</title>
+    <!-- 외부 라이브러리 로드 -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
+    <!-- 프리텐다드 폰트 -->
+    <link rel="stylesheet" as="style" crossorigin href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css" />
+    <style>
+        body { 
+            font-family: 'Pretendard', sans-serif; 
+            letter-spacing: -0.01em; 
+            background-color: #fafbfc;
+            color: #1e293b;
+        }
+        .circular-progress { transition: stroke-dashoffset 0.8s ease-in-out; }
+        .tab-transition { transition: all 0.2s ease; }
+        @media print { .no-print { display: none !important; } }
+        textarea { resize: none; border: 1px solid #e2e8f0; }
+        textarea:focus { outline: none; border-color: #0ea5e9; box-shadow: 0 0 0 4px rgba(14, 165, 233, 0.05); }
+    </style>
+</head>
+<body class="antialiased">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { useState, useMemo, useEffect, useRef } = React;
+
+        // 아이콘 래퍼 컴포넌트
+        const Icon = ({ name, size = 20, className = "" }) => {
+            const iconRef = useRef(null);
+            useEffect(() => {
+                if (window.lucide) {
+                    window.lucide.createIcons();
+                }
+            }, [name, size, className]);
+            return <i data-lucide={name} style={{ width: size, height: size }} className={className}></i>;
+        };
+
+        const App = () => {
+            // --- 1. 초기 데이터 상태 ---
+            const [inputs, setInputs] = useState({
+                name: "김재민",
+                birthDate: "2013.05.21",
+                teamName: "(주)주니어골든에이지)",
+                chartNo: "MPS-2026-001",
+                ecwRatio: 0.382,
+                bodyFat: 12.5,
+                regulation: 4.34,
+                balance: 18.95,
+                physicalStress: 43.33,
+                mentalStress: 0.23,
+                coping: 35.23,
+                fatigue: 4.33,
+                stability: 6.07,
+                phvStage: 0
+            });
+
+            const [ultrasound, setUltrasound] = useState({
+                achilles: { left: 'GREEN', right: 'GREEN' },
+                patellar: { left: 'YELLOW', right: 'ORANGE' },
+                plantar: { left: 'GREEN', right: 'GREEN' }
+            });
+
+            const [showInputs, setShowInputs] = useState(false);
+            const [activeTab, setActiveTab] = useState('OVERVIEW');
+            const [doctorComment, setDoctorComment] = useState("");
+            const [ultrasoundComment, setUltrasoundComment] = useState("");
+            const reportRef = useRef(null);
+
+            // --- 2. 점수 및 인덱스 계산 로직 ---
+            const scores = useMemo(() => {
+                const s = {};
+                const getValScore = (v, th, inv = false) => {
+                    if (!inv) return v >= th[0] ? 0 : v >= th[1] ? 30 : v >= th[2] ? 60 : 90;
+                    return v <= th[0] ? 0 : v <= th[1] ? 30 : v <= th[2] ? 60 : 90;
+                };
+                
+                s.ecw = getValScore(inputs.ecwRatio, [0.380, 0.385, 0.390], true);
+                s.bodyFat = (inputs.bodyFat >= 10 && inputs.bodyFat <= 15) ? 0 : inputs.bodyFat >= 8 ? 30 : inputs.bodyFat >= 6 ? 60 : 90;
+                s.regulation = getValScore(inputs.regulation, [6.5, 5.5, 4.5]);
+                s.balance = getValScore(inputs.balance, [15, 18, 21], true);
+                s.physicalStress = getValScore(inputs.physicalStress, [40, 50, 60], true);
+                s.mentalStress = getValScore(inputs.mentalStress, [0.25, 0.50, 0.80], true);
+                s.coping = getValScore(inputs.coping, [40, 35, 30]);
+                s.fatigue = getValScore(inputs.fatigue, [4.5, 5.5, 6.5], true);
+                s.stability = getValScore(inputs.stability, [6.3, 5.9, 5.4]);
+
+                s.recoveryIdx = (s.regulation + s.stability + s.fatigue + s.balance) / 4;
+                s.otsIdx = (s.fatigue + s.physicalStress + s.balance + s.regulation + s.stability + s.ecw) / 6;
+                s.redsIdx = (s.bodyFat + s.ecw + s.fatigue + s.stability + s.physicalStress) / 5;
+
+                const baseRisk = (0.4 * s.recoveryIdx) + (0.35 * s.otsIdx) + (0.25 * s.redsIdx);
+                const phvMap = { "-2": 0.9, "-1": 1.0, "0": 1.35, "1": 1.15, "2": 1.0 };
+                s.growthRiskIdx = baseRisk * (phvMap[inputs.phvStage.toString()] || 1.0);
+
+                return s;
+            }, [inputs]);
+
+            // AI 텍스트 드래프트 자동 생성
+            useEffect(() => {
+                const drDraft = `현재 ${inputs.name} 선수는 ECW-Ratio 수치(${inputs.ecwRatio.toFixed(3)})가 상승하며 근육의 피로도가 주의 단계에 머물러 있습니다. 특히 성장 피크기(PHV 0)의 생물학적 특성을 고려했을 때, 부상 위험도(${scores.growthRiskIdx.toFixed(1)})가 유의미하게 상승한 상태입니다. 지금은 훈련의 양보다는 회복의 질을 높이는 것이 미래의 경기력을 위해 가장 현명한 선택입니다.`;
+                setDoctorComment(drDraft);
+
+                const usDraft = `초음파 상 ${ultrasound.patellar.right === 'ORANGE' ? '우측 슬개건' : '관절 주요 부위'}의 에코 저하가 관찰되며 가벼운 부종 소견이 있습니다. 훈련 전후 동적 스트레칭과 철저한 아이싱 관리를 병행해 주시고, 통증이 지속될 경우 강도 높은 훈련은 잠시 미루는 것을 권장합니다.`;
+                setUltrasoundComment(usDraft);
+            }, [scores.growthRiskIdx, ultrasound.patellar, inputs.name]);
+
+            // 이미지 저장 기능
+            const handleDownloadImage = () => {
+                if (window.html2canvas) {
+                    window.html2canvas(reportRef.current, { 
+                        backgroundColor: '#ffffff', 
+                        scale: 2,
+                        logging: false,
+                        useCORS: true
+                    }).then(canvas => {
+                        const link = document.createElement('a');
+                        link.download = `MPS_P-report_${inputs.name}_${activeTab}.png`;
+                        link.href = canvas.toDataURL('image/png');
+                        link.click();
+                    });
+                }
+            };
+
+            return (
+                <div className="min-h-screen">
+                    {/* 🟢 전문가용 데이터 입력 패널 */}
+                    <div className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 no-print ${showInputs ? 'translate-y-0' : '-translate-y-[93%]'}`}>
+                        <div className="bg-white border-b border-slate-200 shadow-2xl p-8 pb-10 rounded-b-[40px]">
+                            <div className="max-w-7xl mx-auto space-y-8">
+                                <div className="flex justify-between items-center">
+                                    <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                                        <Icon name="monitor" size={20} className="text-sky-500" /> MPS P-report 진단 데이터 통합 관리
+                                    </h2>
+                                    <button onClick={() => setShowInputs(false)} className="text-slate-400 hover:text-slate-600 transition-colors">
+                                        <Icon name="chevron-down" size={24} className="rotate-180" />
+                                    </button>
+                                </div>
+                                
+                                <div className="grid grid-cols-1 md:grid-cols-5 gap-6">
+                                    <InputGroup title="1. 선수 프로필">
+                                        <Input label="선수명" value={inputs.name} onChange={v => setInputs({...inputs, name: v})} type="text" />
+                                        <Input label="차트번호" value={inputs.chartNo} onChange={v => setInputs({...inputs, chartNo: v})} type="text" />
+                                        <Input label="생년월일" value={inputs.birthDate} onChange={v => setInputs({...inputs, birthDate: v})} type="text" />
+                                    </InputGroup>
+                                    <InputGroup title="2. 체수분 (BWA)">
+                                        <Input label="ECW-Ratio" step="0.001" value={inputs.ecwRatio} onChange={v => setInputs({...inputs, ecwRatio: v})} />
+                                        <Input label="체지방률 (%)" step="0.1" value={inputs.bodyFat} onChange={v => setInputs({...inputs, bodyFat: v})} />
+                                        <Select label="PHV 성장단계" value={inputs.phvStage} onChange={v => setInputs({...inputs, phvStage: parseInt(v)})}>
+                                            <option value="-2">PHV -2 (이전)</option><option value="-1">PHV -1 (시작)</option><option value="0">PHV 0 (피크)</option><option value="1">PHV 1 (둔화)</option><option value="2">PHV 2 (종료)</option>
+                                        </Select>
+                                    </InputGroup>
+                                    <InputGroup title="3. HRV 분석 A">
+                                        <Input label="조절능력" value={inputs.regulation} onChange={v => setInputs({...inputs, regulation: v})} />
+                                        <Input label="균형도" value={inputs.balance} onChange={v => setInputs({...inputs, balance: v})} />
+                                        <Input label="신체부하" value={inputs.physicalStress} onChange={v => setInputs({...inputs, physicalStress: v})} />
+                                    </InputGroup>
+                                    <InputGroup title="4. HRV 분석 B">
+                                        <Input label="정신부하" value={inputs.mentalStress} onChange={v => setInputs({...inputs, mentalStress: v})} />
+                                        <Input label="피로도" value={inputs.fatigue} onChange={v => setInputs({...inputs, fatigue: v})} />
+                                        <Input label="심장안정도" value={inputs.stability} onChange={v => setInputs({...inputs, stability: v})} />
+                                    </InputGroup>
+                                    <InputGroup title="5. 초음파 판독">
+                                        <UltrasoundInput label="아킬레스건" value={ultrasound.achilles} onChange={v => setUltrasound({...ultrasound, achilles: v})} />
+                                        <UltrasoundInput label="슬개건" value={ultrasound.patellar} onChange={v => setUltrasound({...ultrasound, patellar: v})} />
+                                        <UltrasoundInput label="족저근막" value={ultrasound.plantar} onChange={v => setUltrasound({...ultrasound, plantar: v})} />
+                                    </InputGroup>
+                                </div>
+                            </div>
+                        </div>
+                        <button onClick={() => setShowInputs(!showInputs)} className="mx-auto flex items-center gap-2 bg-slate-800 text-white px-8 py-2.5 rounded-b-2xl shadow-xl font-bold text-xs uppercase tracking-widest hover:bg-slate-700">
+                           {showInputs ? '편집 완료 및 잠금' : '데이터 정밀 편집'}
+                        </button>
+                    </div>
+
+                    {/* Header */}
+                    <header className="max-w-6xl mx-auto pt-24 px-6 mb-12 flex flex-col md:flex-row justify-between items-center">
+                        <div className="flex items-center gap-6">
+                            <div className="w-16 h-16 rounded-2xl bg-sky-50 text-sky-600 flex items-center justify-center border border-sky-100 shadow-sm">
+                                <Icon name="user" size={32} />
+                            </div>
+                            <div>
+                                <div className="flex items-center gap-2 mb-1 text-xs font-bold text-slate-400 uppercase tracking-widest">
+                                    <span>Member NO: {inputs.chartNo}</span>
+                                    <span className="w-1 h-1 rounded-full bg-slate-300" />
+                                    <span className="text-sky-600 font-extrabold">MPS P-report System</span>
+                                </div>
+                                <h1 className="text-3xl font-bold text-slate-900 tracking-tight leading-none">
+                                    {inputs.name} <span className="text-slate-400 font-normal ml-1">Athlete Analysis</span>
+                                </h1>
+                            </div>
+                        </div>
+                        <div className="flex items-center gap-4 mt-6 md:mt-0 font-semibold text-sm">
+                            <div className="flex items-center gap-2 px-4 py-2 bg-white border border-slate-100 rounded-full shadow-sm text-slate-500">
+                                <Icon name="trophy" size={16} className="text-sky-400" /> {inputs.teamName}
+                            </div>
+                            <div className="flex items-center gap-2 text-sky-600 bg-sky-50 px-5 py-2 rounded-full border border-sky-100 font-bold">
+                                <Icon name="shield-check" size={18} /> 주치의 판독 완료
+                            </div>
+                        </div>
+                    </header>
+
+                    {/* Main Dashboard */}
+                    <main className="max-w-6xl mx-auto px-6 space-y-10" ref={reportRef}>
+                        {/* 🏆 Top Circular Gauge Indicators */}
+                        <section className="grid grid-cols-1 md:grid-cols-4 gap-6">
+                            <CircularMetric 
+                                label="선수컨디션지수" 
+                                title="Player Condition Index"
+                                score={scores.recoveryIdx} 
+                                definition="신체의 회복 탄력성과 다음 훈련을 위한 신체적 준비도를 나타냅니다. 낮을수록 피로가 적고 에너지가 충분한 상태입니다."
+                            />
+                            <CircularMetric 
+                                label="과부하위험도" 
+                                title="OTS Risk"
+                                score={scores.otsIdx} 
+                                definition="훈련 강도가 몸이 견딜 수 있는 범위를 초과하여 오버트레이닝(번아웃)으로 발전할 가능성을 나타냅니다."
+                            />
+                            <CircularMetric 
+                                label="성장에너지결핍위험" 
+                                title="RED-S Risk"
+                                score={scores.redsIdx} 
+                                definition="에너지 섭취 대비 활동량이 과다하여 성장판 관리와 면역 체계에 영향을 줄 수 있는 영양학적 취약 정도입니다."
+                            />
+                            
+                            <div className="bg-slate-900 p-8 rounded-[32px] shadow-sm border border-slate-800 flex flex-col justify-between">
+                                <div>
+                                    <span className="text-slate-500 text-[10px] font-bold uppercase tracking-[0.2em]">Context Analysis</span>
+                                    <h3 className="text-white text-lg font-bold leading-tight mt-1">성장단계 가중부상위험지수</h3>
+                                    <p className="text-[11px] text-slate-400 mt-3 leading-relaxed font-medium">
+                                        현재 PHV(성장 피크) 단계의 생물학적 취약성과 실시간 신체 리스크를 통합한 최종 위험 지수입니다.
+                                    </p>
+                                </div>
+                                <div className="mt-4">
+                                    <div className="flex justify-between items-baseline mb-2">
+                                        <span className="text-5xl font-bold text-white tracking-tighter leading-none">{scores.growthRiskIdx.toFixed(1)}</span>
+                                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded uppercase ${scores.growthRiskIdx > 50 ? 'bg-rose-500/20 text-rose-400' : 'bg-emerald-500/20 text-emerald-400'}`}>
+                                            {scores.growthRiskIdx > 50 ? '관리 권고' : '안정 상태'}
+                                        </span>
+                                    </div>
+                                    <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                                        <div className={`h-full ${scores.growthRiskIdx > 50 ? 'bg-rose-500' : 'bg-sky-500'} transition-all duration-1000`} style={{ width: `${Math.min(100, scores.growthRiskIdx)}%` }} />
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+
+                        {/* Tabs Navigation */}
+                        <div className="bg-white rounded-[40px] border border-slate-200 overflow-hidden shadow-sm">
+                            <div className="flex flex-col md:flex-row border-b border-slate-100 bg-slate-50/50 px-8 items-center justify-between no-print">
+                                <div className="flex overflow-x-auto w-full md:w-auto scrollbar-hide">
+                                    <Tab id="OVERVIEW" active={activeTab} onClick={setActiveTab} label="종합 판독 결과" icon="activity" />
+                                    <Tab id="DETAIL" active={activeTab} onClick={setActiveTab} label="정밀 분석 및 루틴" icon="trending-up" />
+                                    <Tab id="ULTRASOUND" active={activeTab} onClick={setActiveTab} label="초음파 기반 평가" icon="bone" />
+                                </div>
+                                <button onClick={handleDownloadImage} className="py-2 px-4 mb-4 md:mb-0 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-500 hover:text-sky-600 hover:border-sky-200 flex items-center gap-2 shadow-sm tab-transition">
+                                    <Icon name="download" size={14} /> 현재 분석 결과 저장
+                                </button>
+                            </div>
+
+                            <div className="p-12">
+                                {/* TAB 1: 종합 판독 */}
+                                {activeTab === 'OVERVIEW' && (
+                                    <div className="flex flex-col items-center space-y-16">
+                                        <div className="w-full flex flex-col items-center">
+                                            <h4 className="text-slate-400 text-[10px] font-bold uppercase mb-10 tracking-[0.4em]">Integrated Physical Balance Radar</h4>
+                                            <div className="flex justify-center w-full">
+                                                <RadarChart axes={[
+                                                    { label: "회복력", score: 100 - scores.recoveryIdx },
+                                                    { label: "안정성", score: 100 - scores.otsIdx },
+                                                    { label: "에너지", score: 100 - scores.redsIdx },
+                                                    { label: "피로도", score: 100 - scores.fatigue },
+                                                    { label: "수분비", score: 100 - scores.ecw }
+                                                ]} />
+                                            </div>
+                                        </div>
+
+                                        <div className="w-full max-w-5xl space-y-10 border-t border-slate-50 pt-16">
+                                            <div className="flex items-center justify-center gap-3">
+                                                <div className="w-10 h-10 rounded-xl bg-sky-50 text-sky-600 flex items-center justify-center border border-sky-100 shadow-sm">
+                                                    <Icon name="stethoscope" size={20} />
+                                                </div>
+                                                <h3 className="text-2xl font-bold text-slate-800 tracking-tight">주치의 종합 정밀 판독</h3>
+                                            </div>
+                                            
+                                            <div className="relative">
+                                                <textarea 
+                                                    value={doctorComment}
+                                                    onChange={(e) => setDoctorComment(e.target.value)}
+                                                    className="w-full p-10 rounded-[32px] bg-slate-50 border border-slate-100 font-medium text-slate-700 leading-relaxed text-xl italic text-center shadow-inner hover:bg-white focus:bg-white"
+                                                    rows={4}
+                                                />
+                                                <div className="absolute -top-3 left-10 bg-white px-3 py-1 rounded-full border border-slate-100 text-[10px] font-bold text-sky-500 uppercase tracking-widest shadow-sm">AI Diagnostic Draft (Editable)</div>
+                                            </div>
+
+                                            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                                <AdviceCard title="권장 팁" text="고강도 훈련 후에는 찬물 샤워나 국소 부위 아이싱을 통해 근육 내 염증 반응을 빠르게 억제하는 것이 회복에 유리합니다." type="sky" />
+                                                <AdviceCard title="세심한 관찰" text="훈련 중 무릎이나 발목 부위에 미세한 찌릿함이 느껴진다면 무리하지 말고 즉시 지도자에게 알리고 휴식을 취해주세요." type="amber" />
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* TAB 2: 정밀 분석 및 영양 가이드 */}
+                                {activeTab === 'DETAIL' && (
+                                    <div className="space-y-16">
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-20">
+                                            <DetailSection title="BWA 체수분 분석" icon="waves">
+                                                <DetailBar label="ECW-Ratio (피로 측정계)" value={inputs.ecwRatio.toFixed(3)} score={scores.ecw} sub="근육 부종 및 피로도를 나타내는 핵심 지수" />
+                                                <DetailBar label="체지방률 (에너지 가용성)" value={inputs.bodyFat.toFixed(1) + "%"} score={scores.bodyFat} sub="최적의 폭발력을 내기 위한 에너지 체질" />
+                                            </DetailSection>
+                                            <DetailSection title="HRV 자율신경 부하" icon="heart">
+                                                <DetailBar label="자율신경 조절 능력" value={inputs.regulation.toFixed(2)} score={scores.regulation} sub="신체 내외 스트레스에 대한 적응력" />
+                                                <DetailBar label="피로도 Index" value={inputs.fatigue.toFixed(2)} score={scores.fatigue} sub="심박 변이를 통한 누적 피로의 시각화" />
+                                            </DetailSection>
+                                        </div>
+
+                                        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                            <ActionCard icon="rotate-ccw" color="sky" title="회복루틴" desc="운동 직후에는 폼롤러로 하체 근육을 10분간 부드럽게 풀어주세요. 특히 허벅지 앞과 종아리를 세심하게 마사지하면 다음 날 훨씬 가벼운 몸으로 즐겁게 훈련할 수 있을 거예요." />
+                                            <ActionCard icon="zap" color="amber" title="훈련추천" desc="지금은 성장이 빠른 시기라 관절이 조금 예민할 수 있어요. 무리한 점프보다는 가벼운 코어 운동과 밸런스 훈련으로 몸의 중심을 먼저 단단하게 만들어보는 것이 좋겠습니다." />
+                                        </div>
+
+                                        {/* KFA 영양 가이드 */}
+                                        <div className="bg-white border border-slate-200 rounded-[40px] p-12 shadow-sm relative overflow-hidden">
+                                            <div className="absolute top-0 right-0 p-10 opacity-[0.03]"><Icon name="utensils" size={160} /></div>
+                                            <div className="flex items-center gap-3 mb-10">
+                                                <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center border border-emerald-100 shadow-sm"><Icon name="utensils" size={24} /></div>
+                                                <div>
+                                                    <h3 className="text-2xl font-bold text-slate-800 tracking-tight">건강한 영양과 수분 (KFA 유스 영양 가이드)</h3>
+                                                    <p className="text-sm text-slate-400 font-medium">유소년 선수의 성장을 위한 대한축구협회 권고 식단 전략</p>
+                                                </div>
+                                            </div>
+                                            <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
+                                                <NutritionCard 
+                                                    title="경기 전 (에너지 충전)" 
+                                                    list={["경기 3시간 전: 소화가 잘 되는 복합 탄수화물 위주 식사 (파스타, 밥)", "식이섬유가 많은 채소나 지방 함량이 높은 고기는 소화 장애 유발 가능", "경기 직전까지 조금씩 자주 수분 섭취로 체수분 유지"]} 
+                                                    color="emerald"
+                                                />
+                                                <NutritionCard 
+                                                    title="경기 후 (피로 회복)" 
+                                                    list={["종료 후 30분 이내: 단백질과 빠른 흡수의 탄수화물(바나나 등) 섭취", "전해질 음료로 손실된 염분과 수분을 즉시 보충", "신선한 베리류나 과일로 항산화 영양소 공급 (근육통 완화)"]} 
+                                                    color="sky"
+                                                />
+                                                <NutritionCard 
+                                                    title="평상시 (균형 잡힌 성장)" 
+                                                    list={["성장판 관리를 위한 칼슘(우유, 치즈)과 비타민 D 규칙적 섭취", "매 끼니 양질의 단백질과 다양한 색깔의 채소 식단 구성", "하루 최소 2L 이상의 깨끗한 물을 수시로 섭취하는 습관"]} 
+                                                    color="amber"
+                                                />
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* TAB 3: 초음파 분석 및 AI 평가 */}
+                                {activeTab === 'ULTRASOUND' && (
+                                    <div className="max-w-4xl mx-auto space-y-12">
+                                        <div className="grid grid-cols-1 gap-4">
+                                            <UltrasoundRow label="아킬레스건 상태" left={ultrasound.achilles.left} right={ultrasound.achilles.right} />
+                                            <UltrasoundRow label="슬개건(무릎) 상태" left={ultrasound.patellar.left} right={ultrasound.patellar.right} />
+                                            <UltrasoundRow label="족저근막 텐션" left={ultrasound.plantar.left} right={ultrasound.plantar.right} />
+                                        </div>
+                                        
+                                        <div className="space-y-6 pt-10">
+                                            <div className="flex items-center gap-3">
+                                                <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center border border-amber-100 shadow-sm">
+                                                    <Icon name="brain" size={20} />
+                                                </div>
+                                                <h4 className="text-xl font-bold text-slate-800 tracking-tight">AI 기반 관절 상태 평가 (수정 가능)</h4>
+                                            </div>
+                                            <textarea 
+                                                value={ultrasoundComment}
+                                                onChange={(e) => setUltrasoundComment(e.target.value)}
+                                                className="w-full p-10 rounded-[32px] bg-amber-50/20 border border-amber-100 font-medium text-slate-700 leading-relaxed text-lg italic shadow-inner hover:bg-white focus:bg-white"
+                                                rows={4}
+                                            />
+                                            
+                                            <div className="mt-12 p-8 bg-slate-50 rounded-2xl border border-slate-200">
+                                                <div className="flex items-start gap-3">
+                                                    <Icon name="alert-circle" size={20} className="text-slate-400 mt-1 shrink-0" />
+                                                    <p className="text-xs text-slate-500 font-medium leading-relaxed">
+                                                        <strong>면책 조항:</strong> 본 출력 서비스(MPS PlayMetrics)는 의료법상 의료 행위를 직접 수행하지 않으며, 제휴 의료기관의 검사 결과를 기반으로 데이터 분석 및 시각화 서비스를 제공하는 SaaS 플랫폼입니다. 의학적 소견 및 진단은 반드시 제휴 의료기관의 전문 의료진을 통해 확인해야 합니다.
+                                                    </p>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </main>
+
+                    <footer className="max-w-6xl mx-auto px-6 py-24 border-t border-slate-100 mt-24 text-center opacity-40">
+                        <p className="text-xs font-bold text-slate-300 uppercase tracking-[0.4em] mb-4">PlayMetrics MPS Analysis System © 2026. All rights reserved.</p>
+                        <p className="text-[11px] text-slate-500 max-w-3xl mx-auto leading-relaxed font-medium uppercase tracking-tight">
+                            이 리포트는 BWA 2.0s 및 HRV 정밀 진단 결과를 바탕으로 생성되었습니다. <br/>
+                            유소년 선수의 안전한 성장을 위해 최선을 다합니다.
+                        </p>
+                    </footer>
+                </div>
+            );
+        };
+
+        // --- 서브 컴포넌트 라이브러리 ---
+
+        const Tab = ({ id, active, onClick, label, icon }) => (
+            <button 
+                onClick={() => onClick(id)}
+                className={`flex items-center gap-2.5 px-8 py-6 font-bold text-base transition-all border-b-2 relative -mb-[1px] ${active === id ? 'border-sky-500 text-sky-600' : 'border-transparent text-slate-400 hover:text-slate-700'}`}
+            >
+                <Icon name={icon} size={20} className={active === id ? "text-sky-500" : "text-slate-400"} /> {label}
+            </button>
+        );
+
+        const CircularMetric = ({ label, score, title, definition }) => {
+            const info = score <= 25 ? { col: '#10b981' } : score <= 55 ? { col: '#f59e0b' } : { col: '#f43f5e' };
+            const radius = 38;
+            const circumference = 2 * Math.PI * radius;
+            const strokeDashoffset = circumference - (Math.min(100, score) / 100) * circumference;
+
+            return (
+                <div className="bg-white p-7 rounded-3xl border border-slate-200 shadow-sm flex flex-col items-center text-center group hover:border-slate-300 transition-all">
+                    <div className="relative mb-5 flex items-center justify-center">
+                        <svg width="110" height="110" className="transform -rotate-90">
+                            <circle cx="55" cy="55" r={radius} stroke="#f1f5f9" strokeWidth="10" fill="none" />
+                            <circle 
+                                cx="55" cy="55" r={radius} stroke={info.col} strokeWidth="10" fill="none" 
+                                strokeDasharray={circumference} strokeDashoffset={strokeDashoffset} 
+                                strokeLinecap="round" className="circular-progress"
+                            />
+                        </svg>
+                        <span className="absolute text-2xl font-bold text-slate-900 tracking-tighter">{score.toFixed(1)}</span>
+                    </div>
+                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{title}</span>
+                    <h4 className="text-base font-bold text-slate-700 mt-1">{label}</h4>
+                    <p className="text-[11px] text-slate-400 mt-4 leading-relaxed px-1 font-medium">{definition}</p>
+                </div>
+            );
+        };
+
+        const InputGroup = ({ title, children }) => (
+            <div className="space-y-4">
+                <h5 className="text-[10px] font-bold text-slate-400 uppercase tracking-widest border-b border-slate-50 pb-2">{title}</h5>
+                <div className="grid gap-3">{children}</div>
+            </div>
+        );
+
+        const Input = ({ label, value, onChange, step = "0.01", type = "number" }) => (
+            <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-semibold text-slate-500">{label}</label>
+                <input 
+                    type={type} step={step} value={value} 
+                    onChange={e => onChange(type === "number" ? parseFloat(e.target.value) || 0 : e.target.value)}
+                    className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-semibold text-slate-700 focus:bg-white focus:border-sky-500 outline-none transition-all shadow-inner"
+                />
+            </div>
+        );
+
+        const Select = ({ label, value, onChange, children }) => (
+            <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-semibold text-slate-500">{label}</label>
+                <select 
+                    value={value} onChange={e => onChange(e.target.value)}
+                    className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-sm font-semibold text-slate-700 focus:bg-white focus:border-sky-500 outline-none transition-all shadow-inner"
+                >
+                    {children}
+                </select>
+            </div>
+        );
+
+        const UltrasoundInput = ({ label, value, onChange }) => (
+            <div className="flex flex-col gap-1">
+                <label className="text-[11px] font-semibold text-slate-500">{label}</label>
+                <div className="flex gap-1">
+                    {['left', 'right'].map(side => (
+                        <select 
+                            key={side} value={value[side]}
+                            onChange={e => onChange({...value, [side]: e.target.value})}
+                            className="flex-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-2 text-[10px] font-bold text-slate-600 outline-none"
+                        >
+                            <option value="GREEN">양호</option><option value="YELLOW">주의</option><option value="ORANGE">위험</option>
+                        </select>
+                    ))}
+                </div>
+            </div>
+        );
+
+        const AdviceCard = ({ title, text, type }) => (
+            <div className={`p-8 rounded-[32px] border ${type === 'sky' ? 'bg-sky-50 border-sky-100 text-sky-900' : 'bg-amber-50 border-amber-100 text-amber-900 shadow-sm'}`}>
+                <span className="text-[11px] font-bold uppercase tracking-[0.2em] opacity-60 block mb-3">{title}</span>
+                <p className="text-base font-bold leading-relaxed">{text}</p>
+            </div>
+        );
+
+        const DetailSection = ({ title, icon, children }) => (
+            <div className="space-y-8">
+                <div className="flex items-center gap-3 mb-6">
+                    <div className="w-10 h-10 rounded-2xl bg-slate-100 flex items-center justify-center text-slate-500 border border-slate-200 shadow-sm">
+                        <Icon name={icon} size={18} />
+                    </div>
+                    <h4 className="text-lg font-bold text-slate-800 uppercase tracking-tight">{title}</h4>
+                </div>
+                <div className="space-y-12">{children}</div>
+            </div>
+        );
+
+        const DetailBar = ({ label, value, score, sub }) => {
+            const info = score <= 25 ? { col: 'bg-emerald-400' } : score <= 55 ? { col: 'bg-amber-400' } : { col: 'bg-rose-400' };
+            return (
+                <div className="space-y-4">
+                    <div className="flex justify-between items-end">
+                        <div>
+                            <span className="text-base font-bold text-slate-800">{label}</span>
+                            <p className="text-[12px] text-slate-400 font-medium mt-0.5">{sub}</p>
+                        </div>
+                        <span className="text-xl font-bold text-slate-900 tracking-tighter">{value}</span>
+                    </div>
+                    <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                        <div className={`h-full ${info.col} rounded-full transition-all duration-1000 shadow-sm`} style={{ width: `${Math.max(10, score)}%` }} />
+                    </div>
+                </div>
+            );
+        };
+
+        const NutritionCard = ({ title, list, color }) => {
+            const colors = {
+                emerald: 'bg-emerald-50 text-emerald-700 border-emerald-100',
+                sky: 'bg-sky-50 text-sky-700 border-sky-100',
+                amber: 'bg-amber-50 text-amber-700 border-amber-100'
+            };
+            return (
+                <div className={`p-8 rounded-[32px] border ${colors[color]} h-full shadow-sm`}>
+                    <h5 className="font-bold text-lg mb-5 flex items-center gap-2">
+                        <div className={`w-2 h-2 rounded-full bg-current`} /> {title}
+                    </h5>
+                    <ul className="space-y-4">
+                        {list.map((item, i) => (
+                            <li key={i} className="text-sm font-medium leading-relaxed flex items-start gap-3">
+                                <div className="w-1.5 h-1.5 rounded-full bg-current opacity-30 mt-1.5 shrink-0" /> {item}
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            );
+        };
+
+        const ActionCard = ({ icon, color, title, desc }) => {
+            const colors = {
+                sky: 'bg-sky-50 text-sky-600 border-sky-100',
+                amber: 'bg-amber-50 text-amber-600 border-amber-100'
+            };
+            return (
+                <div className="bg-white p-10 rounded-[40px] border border-slate-200 shadow-sm transition-all hover:shadow-md flex flex-col items-center text-center">
+                    <div className={`w-14 h-14 rounded-2xl flex items-center justify-center mb-6 border ${colors[color]}`}>
+                        <Icon name={icon} size={28} />
+                    </div>
+                    <h5 className="text-xl font-bold text-slate-800 mb-4">{title}</h5>
+                    <p className="text-base text-slate-500 leading-relaxed font-medium px-4">{desc}</p>
+                </div>
+            );
+        };
+
+        const UltrasoundRow = ({ label, left, right }) => {
+            const getS = (v) => v === 'GREEN' ? 'text-emerald-500' : v === 'YELLOW' ? 'text-amber-500' : 'text-rose-500';
+            const getTxt = (v) => v === 'GREEN' ? '양호' : v === 'YELLOW' ? '주의' : '위험';
+            return (
+                <div className="flex items-center justify-between p-8 bg-slate-50 rounded-[32px] border border-slate-100 transition-all hover:bg-white shadow-sm">
+                    <span className="text-xl font-bold text-slate-700">{label}</span>
+                    <div className="flex gap-16">
+                        {['L', 'R'].map((side, i) => {
+                            const val = i === 0 ? left : right;
+                            return (
+                                <div key={side} className="flex flex-col items-center">
+                                    <span className="text-[10px] font-bold text-slate-400 uppercase mb-2 tracking-widest">{side}</span>
+                                    <span className={`text-base font-bold ${getS(val)}`}>{getTxt(val)}</span>
+                                </div>
+                            );
+                        })}
+                    </div>
+                </div>
+            );
+        };
+
+        const RadarChart = ({ axes }) => {
+            const size = 220;
+            const center = size / 2;
+            const radius = size * 0.45;
+            const totalAxes = axes.length;
+            const points = axes.map((axis, i) => {
+                const angle = (Math.PI * 2 * i) / totalAxes - Math.PI / 2;
+                const r = (axis.score / 100) * radius;
+                return {
+                    x: center + r * Math.cos(angle), y: center + r * Math.sin(angle),
+                    labelX: center + (radius + 45) * Math.cos(angle), labelY: center + (radius + 45) * Math.sin(angle),
+                    label: axis.label
+                };
+            });
+            const path = points.map((p, i) => `${i === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ') + ' Z';
+            return (
+                <svg width={size + 140} height={size + 140} viewBox={`0 0 ${size + 140} ${size + 140}`} className="overflow-visible">
+                    {[0.2, 0.4, 0.6, 0.8, 1].map(scale => (
+                        <polygon key={scale} points={axes.map((_, i) => {
+                            const angle = (Math.PI * 2 * i) / totalAxes - Math.PI / 2;
+                            const r = radius * scale;
+                            return `${center + r * Math.cos(angle)},${center + r * Math.sin(angle)}`;
+                        }).join(' ')} fill="none" stroke="#f1f5f9" strokeWidth="1.5" />
+                    ))}
+                    <path d={path} fill="rgba(14, 165, 233, 0.1)" stroke="#0ea5e9" strokeWidth="3" strokeLinejoin="round" />
+                    {points.map((p, i) => (
+                        <text key={i} x={p.labelX} y={p.labelY} fill="#94a3b8" fontSize="13" fontWeight="bold" textAnchor="middle" alignmentBaseline="middle">{p.label}</text>
+                    ))}
+                </svg>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
